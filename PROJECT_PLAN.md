@@ -166,6 +166,26 @@ Built against a dummy fixed-delay decoder kernel first, so it does not wait on P
 
 **Exit:** all directed tests pass; knobs change timing measurably; outputs unchanged by policy.
 
+**Status (Dec 2): done.**
+- **What exists:**
+  - `sim/simx/ntx/` (NtxCore, owned by each core's SFU) and three new instructions
+    (EXT2 funct3=2: `vx_ntx_pop`, `vx_ntx_get`, `vx_ntx_done`).
+  - The policies `any`, `fifo` and `bins`, with B/Q/W/S knobs, plus an `evict` rule that
+    keeps Q < B and S < #decoders live.
+  - Counters: WMMA uops, plus weight bytes at the LSU and at DRAM.
+  - The `ntc_batch` kernel and `workloads/gen.py`.
+- **Tests:** the 13 directed tests in `experiments/phase3_tests.py` all pass, bit-exact
+  and conserved, and a rerun gives identical cycles. Stock tests keep their exact Phase 1
+  cycle counts.
+- **Deviations from the plan, as engineering choices:**
+  - Knobs come from environment variables, not DCRs. SimX runs inside the host process,
+    so this still needs no rebuild.
+  - Counters are process-wide hooks (`ntx_stats.h`), not MPM CSRs.
+  - Per-request arguments come from memory by request index, not from `vx_ntx_arg`.
+  - The decoders reuse no weights across the M-tiles of one batch (register pressure).
+  - It is single-core.
+- **Explained in `report/REPORT.md` §4.**
+
 ## Phase 4 — Evaluation & submission (Dec 3–9, buffer to due date) → Checkpoint 4
 
 Fixed platform (1 core, 4 warps, 8 threads) unless stated. `experiments/sweep.py` runs points in
@@ -184,6 +204,19 @@ parallel across the 32 host cores and records git SHAs + configs per run.
 Every required metric maps to a counter above: throughput, mean/P95 latency, utilization (raw and
 padding-adjusted), occupancy, weight bytes, PSNR, total bytes. Deliverables: raw CSVs, plots,
 `README` reproduce instructions (one command per figure), report, slides.
+
+**Status (Dec 2): experiments done; slides not started.**
+- **Sweep:** `experiments/sweep.py` ran E1-E6 (119 points, all bit-exact and conserved,
+  about 2 min). `experiments/plot.py` produces `results/phase4/fig_E*.png` and
+  `summary.md`, including E7 from the Phase 1 quality table.
+- **Write-up:** a draft report is in `report/REPORT.md`.
+- **Changes from the table above, after the first sweep showed the plan's W range was the
+  wrong time scale:**
+  - W now runs over {0, 1k, 4k, 16k, 64k, 256k, inf}, and loads over {0.1, 0.3, 0.6,
+    0.9}C plus saturated, where C = 1.83 requests/kcycle.
+  - E2 uses Q = 8B.
+  - E4 and E5 under load use W* = 64k, the best finite W from E3.
+  - #materials is {1, 2, 4, 8}, because only 8 materials are trained.
 
 **Stretch, in priority order:** shared decoder per material group (training only) · fp16 vs int8
 precision at fixed PSNR · `NUM_THREADS=16` (M=16) sensitivity · closed-loop shader warps issuing

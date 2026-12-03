@@ -1,0 +1,26 @@
+{
+  "capacity_C": 1.828,
+  "loads": {
+    "0.1": "r0.183",
+    "0.3": "r0.548",
+    "0.6": "r1.097",
+    "0.9": "r1.645"
+  },
+  "W_star": 65536,
+  "n": 1024,
+  "hidden": 32,
+  "platform": "SimX, 1 cluster x 1 core, 4 warps, 8 threads, TEX + int8 TCU",
+  "configs": "-DVX_CFG_EXT_TEX_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_INT8_ENABLE -DVX_CFG_NUM_THREADS=8",
+  "decoder_warps": 4,
+  "repo_sha": "bea797ea0c406a0fad43a6deab6246bde76b252b",
+  "vortex_sha": "ad75fcb572657686a6ab415698f5e09033ee1393",
+  "studies": [
+    "E1",
+    "E2",
+    "E3",
+    "E4",
+    "E5"
+  ],
+  "points": 119,
+  "wall_s": 126
+}

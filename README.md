@@ -120,6 +120,37 @@ CONFIGS="-DVX_CFG_EXT_TEX_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_INT8_ENABL
   ./ci/blackbox.sh --driver=simx --app=ntc_tcu --threads=8 --args="-e $HOME/ntd/data/export/h32 -v img0_7 -o 4"
 ```
 
+### Request batching (Phase 3) and evaluation (Phase 4)
+
+The NTX request buffer is a SimX unit (`vortex/sim/simx/ntx/`, built with TEX). Decoder
+warps run `pop -> decode -> done` (`ntc_batch`), and a trace player feeds the buffer.
+The knobs are `NTX_POLICY` (any|fifo|bins), `NTX_B`, `NTX_Q`, `NTX_W` and `NTX_S`. They
+are environment variables, so sweeps need no rebuild; see `ntx_core.h` for the full list.
+Workloads come from `workloads/gen.py`: a request set plus traces at chosen arrival rates.
+
+```bash
+cd ~/ntd
+~/ntd-venv/bin/pip install matplotlib                  # once, for the figures
+~/ntd-venv/bin/python experiments/phase3_tests.py      # 13 directed tests, all bit-exact + conserved
+~/ntd-venv/bin/python experiments/sweep.py             # E1-E6, 119 points -> results/phase4/sweep.csv
+~/ntd-venv/bin/python experiments/plot.py              # results/phase4/fig_E*.png + summary.md
+```
+
+The sweep runs the prebuilt `ntc_batch` (built by `phase2_check.sh`, or by hand as below)
+against `libsimx.so` built with the TEX + TCU + int8 configuration. Run it after
+`phase2_check.sh`, not after `phase1_smoke.sh`, because the smoke test's `demo` leaves a
+default-config simulator behind.
+
+```bash
+cd ~/ntd-build && mkdir -p tests/regression/ntc_batch
+cp ~/ntd/vortex/tests/regression/ntc_batch/Makefile tests/regression/ntc_batch/
+CONFIGS="-DVX_CFG_EXT_TEX_ENABLE -DVX_CFG_EXT_TCU_ENABLE -DVX_CFG_TCU_INT8_ENABLE" \
+  ./ci/blackbox.sh --driver=simx --app=ntc_batch --threads=8 \
+  --args="-e $HOME/ntd/data/export/h32 -v p3_mix8 -t $HOME/ntd/data/export/h32/trace_p3_mix8_sat.bin -m tcu"
+```
+
+The draft write-up is in [report/REPORT.md](report/REPORT.md).
+
 ## References
 
 1. Mubarik et al., *Hardware Acceleration of Neural Graphics*, ISCA 2023. arXiv:2303.05735
