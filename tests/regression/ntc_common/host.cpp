@@ -1,18 +1,27 @@
-// Host for the neural texture decoders (built twice: NTC_TCU=0 -> ntc_scalar, 1 -> ntc_tcu).
+// Host for the neural texture decoders, built three times:
+//   ntc_scalar (NTC_TCU=0), ntc_tcu (NTC_TCU=1): the host forms the work up front.
+//   ntc_batch  (NTC_BATCH=1): decoder warps pull tiles from the SimX NTX request buffer.
 //
 // Reads an export written by ntc/train.py + `python -m ntc.vortex_io prepare`, uploads the
 // feature atlases (one per TEX stage), weights and request vectors, runs the kernel and
 // compares every decoded byte against the reference decoder's expected file.
 //
 //   ntc_{scalar,tcu} -e <export dir> [-v vectors] [-n max requests] [-o occupancy] [-d dump]
+//   ntc_batch        -e <export dir> -v vectors -t trace.bin [-m tcu|scalar] [-w warps] [-d dump]
 //
-// TCU tiles are formed FIFO (the "unbatched tensor" path): a tile takes consecutive requests
-// while they share a material, up to `-o` rows; a material change closes the tile early.
+// ntc_tcu tiles are formed FIFO: a tile takes consecutive requests while they share a
+// material, up to `-o` rows; a material change closes the tile early.
+// ntc_batch: the trace (uint32 arrival, request index, decoder id) is played by the NTX
+// buffer, configured through NTX_* environment variables (see sim/simx/ntx/ntx_core.h); the
+// host adds NTX_TRACE, NTX_WEIGHT_WINDOW and a default NTX_STATS, then checks that every
+// traced request completed exactly once and decoded bit-exactly.
 
 #include <algorithm>
 #include <cstring>
+#include <cstdio>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -24,6 +33,9 @@
 
 #ifndef NTC_TCU
 #error "define NTC_TCU=0 (scalar) or 1 (tensor)"
+#endif
+#ifndef NTC_BATCH
+#define NTC_BATCH 0
 #endif
 
 using namespace vortex;
@@ -37,14 +49,15 @@ using namespace vortex;
      exit(-1);                                                  \
    } while (false)
 
-static const char* kPath = NTC_TCU ? "tcu" : "scalar";
-
 const char* kernel_file = "kernel.vxbin";
 std::string export_dir;
 std::string vec_name = "mixed";
 uint32_t    max_reqs = 0;
 uint32_t    occupancy = NTC_TILE_M;
 std::string dump_file;
+bool        use_tcu = NTC_TCU;
+std::string trace_file;      // ntc_batch
+uint32_t    num_warps = 4;   // ntc_batch: decoder warps
 
 vx_device_h device  = nullptr;
 vx_queue_h  queue   = nullptr;
@@ -74,7 +87,7 @@ static void fail(const std::string& msg) {
 
 static void parse_args(int argc, char** argv) {
   int c;
-  while ((c = getopt(argc, argv, "k:e:v:n:o:d:h")) != -1) {
+  while ((c = getopt(argc, argv, "k:e:v:n:o:d:t:w:m:h")) != -1) {
     switch (c) {
     case 'k': kernel_file = optarg; break;
     case 'e': export_dir = optarg; break;
@@ -82,14 +95,22 @@ static void parse_args(int argc, char** argv) {
     case 'n': max_reqs = atoi(optarg); break;
     case 'o': occupancy = atoi(optarg); break;
     case 'd': dump_file = optarg; break;
+    case 't': trace_file = optarg; break;
+    case 'w': num_warps = atoi(optarg); break;
+    case 'm': use_tcu = std::string(optarg) == "tcu"; break;
     default:
       std::cout << "Usage: -e export_dir [-v vectors=mixed] [-n max_requests] "
-                   "[-o tile occupancy 1..8] [-d dump.bin] [-k kernel]" << std::endl;
+                   "[-o tile occupancy 1..8] [-d dump.bin] [-k kernel]\n"
+                   "  ntc_batch: -t trace.bin [-m tcu|scalar] [-w decoder warps]" << std::endl;
       exit(c == 'h' ? 0 : -1);
     }
   }
   if (export_dir.empty()) {
     std::cout << "Error: -e <export dir> is required" << std::endl;
+    exit(-1);
+  }
+  if (NTC_BATCH && (trace_file.empty() || num_warps == 0)) {
+    std::cout << "Error: ntc_batch needs -t <trace> and -w >= 1" << std::endl;
     exit(-1);
   }
   if (occupancy < 1 || occupancy > NTC_TILE_M) {
@@ -142,7 +163,7 @@ static Export load_export() {
   }
   if (!in.eof()) fail("malformed vortex.txt");
   if (e.hidden % 8 || e.hidden == 0 || e.hidden > 64) fail("hidden must be 8..64, a multiple of 8");
-  if (NTC_TCU && e.hidden != 16 && e.hidden != 32 && e.hidden != 64)
+  if (use_tcu && e.hidden != 16 && e.hidden != 32 && e.hidden != 64)
     fail("ntc_tcu is instantiated for hidden 16, 32 and 64 only");
   for (auto& ls : e.layers) {
     if (ls.size() != NTC_LAYERS || ls[0].in != NTC_FEATS || ls[0].out != e.hidden ||
@@ -164,7 +185,7 @@ static const uint32_t kPerm[8] = {0, 4, 1, 5, 2, 6, 3, 7};
 static std::vector<uint8_t> build_weights(const Export& e, const std::vector<uint8_t>& raw,
                                           std::vector<ntc_layer_t>& table) {
   table.resize(e.materials * NTC_LAYERS);
-  if (!NTC_TCU) {
+  if (!use_tcu) {
     for (uint32_t m = 0; m < e.materials; ++m)
       for (uint32_t l = 0; l < NTC_LAYERS; ++l) {
         auto& L = e.layers[m][l];
@@ -242,6 +263,26 @@ int main(int argc, char* argv[]) {
   for (uint32_t i = 0; i < n; ++i)
     if (req[3 * i] >= e.materials) fail("request material out of range");
 
+  // Which requests this run decodes: all of them, or the ones the trace names (each once).
+  std::vector<uint8_t> traced(n, NTC_BATCH ? 0 : 1);
+  uint32_t num_traced = NTC_BATCH ? 0 : n;
+  if (NTC_BATCH) {
+    std::ifstream f(trace_file, std::ios::binary);
+    if (!f) fail("cannot open trace " + trace_file);
+    std::vector<uint32_t> tr;
+    for (uint32_t w[3]; f.read(reinterpret_cast<char*>(w), 12);) tr.insert(tr.end(), w, w + 3);
+    for (size_t k = 0; k < tr.size(); k += 3) {
+      uint32_t i = tr[k + 1];
+      if (i >= n) fail("trace names request " + std::to_string(i) + " beyond the vectors");
+      if (traced[i]++) fail("trace names request " + std::to_string(i) + " twice");
+      // The tensor decoder runs one material's weights per tile, so a decoder id must
+      // identify the material (shared decoders need a shared-weight export).
+      if (use_tcu && tr[k + 2] != req[3 * i]) fail("trace decoder id differs from the request's material");
+      ++num_traced;
+    }
+    if (num_traced == 0) fail("empty trace");
+  }
+
   RT_CHECK(vx_device_open(0, &device));
   vx_queue_info_t qi = { sizeof(qi), nullptr, VX_QUEUE_PRIORITY_NORMAL, 0 };
   RT_CHECK(vx_queue_create(device, &qi, &queue));
@@ -250,7 +291,7 @@ int main(int argc, char* argv[]) {
   RT_CHECK(vx_device_query(device, VX_CAPS_ISA_FLAGS, &isa_flags));
   RT_CHECK(vx_device_query(device, VX_CAPS_NUM_THREADS, &num_threads));
   if (!(isa_flags & VX_ISA_EXT_TEX)) fail("needs the TEX extension");
-  if (NTC_TCU && !(isa_flags & VX_ISA_EXT_TCU)) fail("needs the TCU extension");
+  if (use_tcu && !(isa_flags & VX_ISA_EXT_TCU)) fail("needs the TCU extension");
   if (num_threads != NTC_TILE_M) fail("needs NUM_THREADS=8");
 
   // Feature atlases: one per TEX stage, bilinear, clamp (the edge clamp keeps taps in-tile).
@@ -284,7 +325,7 @@ int main(int argc, char* argv[]) {
   if (origins.size() != e.materials * 8) fail("materials.bin size mismatch");
 
   std::vector<ntc_tile_t> tiles;
-  if (NTC_TCU) tiles = build_tiles(req, n, occupancy);
+  if (!NTC_BATCH && use_tcu) tiles = build_tiles(req, n, occupancy);
 
   kernel_arg_t arg = {};
   arg.req_addr   = upload(req.data(), req.size() * 4);
@@ -293,25 +334,41 @@ int main(int argc, char* argv[]) {
   arg.layer_addr = upload(table.data(), table.size() * sizeof(ntc_layer_t));
   arg.wt_addr    = upload(blob.data(), blob.size());
   arg.out_addr   = upload<uint8_t>(nullptr, n * NTC_CHANNELS, VX_MEM_WRITE);
-  arg.num_items  = NTC_TCU ? tiles.size() : n;
+  arg.num_items  = use_tcu ? tiles.size() : n;
   arg.hidden     = e.hidden;
   arg.log_tiles_x = e.log_tiles_x;
   arg.log_tiles_y = e.log_tiles_y;
   arg.local_min  = e.local_min;
   arg.local_max  = e.local_max;
+  arg.mode       = use_tcu ? NTC_MODE_TCU : NTC_MODE_SCALAR;
   vx_buffer_h out_buf = buffers.back();
+
+  // SimX runs in this process and reads its NTX configuration at the first pop.
+  std::string stats_file;
+  if (NTC_BATCH) {
+    char window[64];
+    snprintf(window, sizeof(window), "0x%llx:0x%llx", (unsigned long long)arg.wt_addr,
+             (unsigned long long)(arg.wt_addr + blob.size()));
+    setenv("NTX_WEIGHT_WINDOW", window, 1);
+    setenv("NTX_TRACE", trace_file.c_str(), 1);
+    if (!getenv("NTX_STATS")) setenv("NTX_STATS", "ntx_stats.txt", 1);
+    stats_file = getenv("NTX_STATS");
+    std::remove(stats_file.c_str());
+  }
 
   RT_CHECK(vx_module_load_file(device, kernel_file, &module_));
   RT_CHECK(vx_module_get_kernel(module_, "main", &kernel));
 
   // Scalar: one thread per request. TCU: one 8-thread block (= one warp) per tile.
+  // Batch: one 8-thread block per decoder warp, each looping until the stream ends.
   vx_launch_info_t li = {};
   li.struct_size  = sizeof(li);
   li.kernel       = kernel;
   li.args_host    = &arg;
   li.args_size    = sizeof(arg);
   li.ndim         = 1;
-  li.grid_dim[0]  = NTC_TCU ? tiles.size() : (n + NTC_TILE_M - 1) / NTC_TILE_M;
+  li.grid_dim[0]  = NTC_BATCH ? num_warps
+                  : (use_tcu ? tiles.size() : (n + NTC_TILE_M - 1) / NTC_TILE_M);
   li.block_dim[0] = NTC_TILE_M;
   vx_event_h launch_ev = nullptr, read_ev = nullptr;
   RT_CHECK(vx_enqueue_launch(queue, &li, 0, nullptr, &launch_ev));
@@ -324,6 +381,7 @@ int main(int argc, char* argv[]) {
 
   uint32_t errors = 0;
   for (uint32_t i = 0; i < n; ++i) {
+    if (!traced[i]) continue;
     const uint8_t* got = &out[i * NTC_CHANNELS];
     const uint8_t* ref = &exp_bytes[i * NTC_CHANNELS];
     if (memcmp(got, ref, NTC_CHANNELS) == 0) continue;
@@ -339,12 +397,33 @@ int main(int argc, char* argv[]) {
     f.write(reinterpret_cast<const char*>(out.data()), out.size());
   }
 
-  cleanup();
-  uint32_t rows = NTC_TCU ? tiles.size() * NTC_TILE_M : 0;
+  cleanup();   // releasing the device also flushes the NTX report
+
+  bool conserved = true;
+  if (NTC_BATCH) {
+    // Conservation: every traced request retired exactly once, no stray completions.
+    std::ifstream f(stats_file);
+    std::map<std::string, std::string> st;
+    for (std::string line; std::getline(f, line);) {
+      auto eq = line.find('=');
+      if (eq != std::string::npos) st[line.substr(0, eq)] = line.substr(eq + 1);
+    }
+    auto num = [&](const char* k) { return st.count(k) ? std::stoull(st[k]) : ~0ull; };
+    conserved = num("requests") == num_traced && num("completed") == num_traced &&
+                num("duplicates") == 0 && num("done_without_tile") == 0;
+    printf("NTX: policy=%s B=%s Q=%s W=%s S=%s completed=%s/%u duplicates=%s makespan=%s "
+           "lat_mean=%s lat_p95=%s tiles=%s tile_rows=%s %s\n",
+           st["policy"].c_str(), st["B"].c_str(), st["Q"].c_str(), st["W"].c_str(), st["S"].c_str(),
+           st["completed"].c_str(), num_traced, st["duplicates"].c_str(), st["makespan"].c_str(),
+           st["lat_mean"].c_str(), st["lat_p95"].c_str(), st["tiles"].c_str(),
+           st["tile_rows"].c_str(), conserved ? "conserved" : "NOT CONSERVED");
+  }
+  uint32_t rows = (!NTC_BATCH && use_tcu) ? tiles.size() * NTC_TILE_M : 0;
   printf("NTC: path=%s hidden=%u vectors=%s requests=%u tiles=%zu valid_rows=%u tile_rows=%u occupancy_cap=%u\n",
-         kPath, e.hidden, vec_name.c_str(), n, tiles.size(), NTC_TCU ? n : 0, rows, occupancy);
-  printf("Requests checked: %u (%u mismatches)\n", n, errors);
-  if (errors) {
+         use_tcu ? "tcu" : "scalar", e.hidden, vec_name.c_str(), num_traced, tiles.size(),
+         rows ? n : 0, rows, occupancy);
+  printf("Requests checked: %u (%u mismatches)\n", num_traced, errors);
+  if (errors || !conserved) {
     printf("FAILED!\n");
     return 1;
   }

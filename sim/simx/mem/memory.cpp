@@ -22,6 +22,7 @@
 #include <dram_sim.h>
 
 #include "mem_block_pool.h"
+#include "../ntx/ntx_stats.h"
 #include "constants.h"
 #include "types.h"
 #include "debug.h"
@@ -114,6 +115,9 @@ public:
 					}
 				} else {
 					// Capture the line at request time; response carries it back.
+					// NTX experiments: line fills from the weight window (level 2 of 2).
+					if (ntx_stats().in_window(line_addr))
+						ntx_stats().dram_weight_bytes += VX_CFG_MEM_BLOCK_SIZE;
 					rsp_data = make_mem_block();
 					ram_->read(rsp_data->data(), line_addr, VX_CFG_MEM_BLOCK_SIZE);
 				}

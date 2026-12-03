@@ -12,6 +12,7 @@
 // limitations under the License.
 
 #include "lsu_unit.h"
+#include "ntx/ntx_stats.h"
 #include <iostream>
 #include <iomanip>
 #include <string.h>
@@ -201,6 +202,14 @@ void LsuUnit::compute_addrs(uint32_t b, instr_trace_t* trace) {
 		state.addr_list.pop_back();
 	}
 	state.remain_addrs = state.addr_list.size();
+	// NTX experiments: bytes the kernel loads from the weight window (level 1 of 2).
+	if (!is_write && !is_amo) {
+		auto& st = ntx_stats();
+		for (auto& e : state.addr_list) {
+			if (e.size != 0 && st.in_window(e.addr))
+				st.lsu_weight_bytes += e.size;
+		}
+	}
 }
 
 // Per-cycle response handler. Consumes at most one response packet

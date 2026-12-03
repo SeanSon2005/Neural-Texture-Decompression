@@ -24,6 +24,7 @@
 #endif
 #ifdef VX_CFG_EXT_TEX_ENABLE
 #include "tex/tex_unit.h"
+#include "ntx/ntx_core.h"
 #endif
 #ifdef VX_CFG_EXT_OM_ENABLE
 #include "om/om_unit.h"
@@ -152,6 +153,8 @@ private:
 #endif
 #ifdef VX_CFG_EXT_TEX_ENABLE
 	std::unique_ptr<TexUnit>  tex_unit_;
+	// Request buffer feeding the neural-texture decoder warps (idle unless NTX_TRACE is set).
+	std::unique_ptr<NtxCore>  ntx_core_;
 #endif
 #ifdef VX_CFG_EXT_OM_ENABLE
 	std::unique_ptr<OmUnit>   om_unit_;

@@ -79,6 +79,7 @@ endif
 ifneq ($(filter -DVX_CFG_EXT_TEX_ENABLE, $(XCONFIGS)),)
 	SRCS += $(SRC_DIR)/tex/tex_core.cpp
 	SRCS += $(SRC_DIR)/tex/tex_unit.cpp
+	SRCS += $(SRC_DIR)/ntx/ntx_core.cpp
 endif
 
 # Add OM extension sources

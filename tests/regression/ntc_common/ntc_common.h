@@ -46,7 +46,11 @@ typedef struct {
   uint32_t log_tiles_y;
   uint32_t local_min;
   uint32_t local_max;
+  uint32_t mode;         // ntc_batch only: NTC_MODE_SCALAR or NTC_MODE_TCU
 } kernel_arg_t;
+
+#define NTC_MODE_SCALAR 0
+#define NTC_MODE_TCU    1
 
 #ifdef __VORTEX__
 // Material-local -> atlas fixed point; identical to AtlasLayout.atlas_uv.

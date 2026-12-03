@@ -58,6 +58,7 @@ SfuUnit::SfuUnit(const SimContext& ctx, const char* name, Core* core)
 #endif
 #ifdef VX_CFG_EXT_TEX_ENABLE
 	, tex_unit_(new TexUnit(core, tex_req_out))
+	, ntx_core_(new NtxCore())
 #endif
 #ifdef VX_CFG_EXT_OM_ENABLE
 	, om_unit_(new OmUnit(core, om_req_out))
@@ -146,6 +147,22 @@ void SfuUnit::on_tick() {
 			DT(3, "tex-rsp deliver: core=" << core_->id() << ", wid=" << trace->wid);
 		}
 		tex_rsp_in.pop();
+	}
+
+	// NTX request buffer: advance it one cycle, then hand finished pops back to
+	// writeback (the trace was parked in NtxCore since issue, like a TEX request).
+	{
+		auto& ntx = *ntx_core_;
+		uint64_t now = SimPlatform::instance().cycles();
+		ntx.tick(now);
+		while (ntx.response_ready(core_->id(), now)) {
+			auto& rsp = ntx.peek_response(core_->id());
+			auto& output = Outputs.at(rsp.block_id);
+			if (output.full())
+				break;
+			output.send(rsp.trace, 2);
+			ntx.pop_response(core_->id());
+		}
 	}
 #endif
 
@@ -274,6 +291,24 @@ void SfuUnit::on_tick() {
 			// stage and nothing to sequence -- one request, one response.
 			if (!tex_unit_->process(trace, b))
 				continue; // backpressure — leave trace in input, retry next cycle
+			input.pop();
+			continue;
+		}
+		if (auto ntx_p = std::get_if<NtxType>(&trace->op_type)) {
+			auto& ntx = *ntx_core_;
+			if (*ntx_p == NtxType::POP) {
+				// Async: parked in NtxCore until a tile is ready; does not block the SFU.
+				ntx.post_pop(core_->id(), trace, b);
+				input.pop();
+				continue;
+			}
+			if (output.full())
+				continue;
+			if (*ntx_p == NtxType::GET)
+				ntx.process_get(core_->id(), trace);
+			else
+				ntx.process_done(core_->id(), trace);
+			output.send(trace, this->latency_of(trace));
 			input.pop();
 			continue;
 		}

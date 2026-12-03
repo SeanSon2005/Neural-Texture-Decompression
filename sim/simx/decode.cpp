@@ -408,6 +408,14 @@ static op_string_t op_string(const Instr &instr) {
     ,[&](TexType /*tex_type*/)-> op_string_t {
       return {"TEX", ""};
     }
+    ,[&](NtxType ntx_type)-> op_string_t {
+      switch (ntx_type) {
+      case NtxType::POP:  return {"NTX.POP", ""};
+      case NtxType::GET:  return {"NTX.GET", ""};
+      case NtxType::DONE: return {"NTX.DONE", ""};
+      }
+      return {"NTX.?", ""};
+    }
   #endif
   #ifdef VX_CFG_EXT_OM_ENABLE
     ,[&](OmType /*om_type*/)-> op_string_t {
@@ -1005,6 +1013,23 @@ Instr::Ptr Decoder::decode(uint32_t code, uint64_t uuid) {
       IntrTexArgs texArgs{};
       texArgs.stage = funct2 & 0x1;
       instr->set_args(texArgs);
+    } break;
+    case 2: { // NTX request buffer (sim/simx/ntx): R-type, funct7 selects
+              //   0 POP   rd=header of row rs1 of a newly dequeued tile (blocks)
+              //   1 GET   rd=header of row rs1 of the warp's current tile
+              //   2 DONE  rd=rows retired; timestamps the current tile's completion
+      instr->set_fu_type(FUType::SFU);
+      IntrNtxArgs ntxArgs{};
+      switch (funct7) {
+      case 0: instr->set_op_type(NtxType::POP); break;
+      case 1: instr->set_op_type(NtxType::GET); break;
+      case 2: instr->set_op_type(NtxType::DONE); break;
+      default: std::abort();
+      }
+      ntxArgs.op = funct7;
+      instr->set_dest_reg(rd, RegType::Integer);
+      instr->set_src_reg(0, rs1, RegType::Integer);
+      instr->set_args(ntxArgs);
     } break;
 #endif
 #ifdef VX_CFG_EXT_OM_ENABLE

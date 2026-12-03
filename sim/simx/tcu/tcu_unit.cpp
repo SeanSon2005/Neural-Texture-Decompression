@@ -22,6 +22,7 @@
 #include "processor_impl.h"
 #include "mem/memory.h"
 #include "stack_interleave.h"
+#include "../ntx/ntx_stats.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -697,6 +698,8 @@ public:
     #endif
       if (simobject_->Outputs.at(b).try_send(trace, delay)) {
         due.push_back(now + delay);
+        if (tcu_type == TcuType::WMMA || tcu_type == TcuType::WMMA_SP)
+          ++ntx_stats().tcu_wmma_uops;   // NTX experiments: tensor work done
         exec_done_.at(b) = false;
       #ifdef TCU_META_ENABLE
         // TCU_LD retired: free the AGU for the next metadata load.

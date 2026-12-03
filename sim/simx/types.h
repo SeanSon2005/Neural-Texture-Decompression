@@ -661,6 +661,23 @@ inline std::ostream &operator<<(std::ostream &os, const TexType& type) {
   return os;
 }
 
+// NTX request buffer ops (sim/simx/ntx), built with TEX: the decoders it feeds use TEX.
+enum class NtxType { POP, GET, DONE };
+
+struct IntrNtxArgs {
+  uint32_t op : 2;
+};
+
+inline std::ostream &operator<<(std::ostream &os, const NtxType& type) {
+  switch (type) {
+  case NtxType::POP:  os << "NTX.POP"; break;
+  case NtxType::GET:  os << "NTX.GET"; break;
+  case NtxType::DONE: os << "NTX.DONE"; break;
+  default: os << "?"; break;
+  }
+  return os;
+}
+
 #endif
 
 #ifdef VX_CFG_EXT_OM_ENABLE
@@ -823,6 +840,7 @@ using OpType = std::variant<
 #endif
 #ifdef VX_CFG_EXT_TEX_ENABLE
 , TexType
+, NtxType
 #endif
 #ifdef VX_CFG_EXT_OM_ENABLE
 , OmType
@@ -850,6 +868,7 @@ using IntrArgs = std::variant<
 #endif
 #ifdef VX_CFG_EXT_TEX_ENABLE
 , IntrTexArgs
+, IntrNtxArgs
 #endif
 #ifdef VX_CFG_EXT_OM_ENABLE
 , IntrOmArgs

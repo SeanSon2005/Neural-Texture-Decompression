@@ -15,7 +15,7 @@ SRCS := $(NTC_COMMON)/host.cpp
 HDRS := $(NTC_COMMON)/ntc_common.h
 
 VX_SRCS := $(SRC_DIR)/kernel.cpp
-VX_HDRS := $(NTC_COMMON)/ntc_common.h
+VX_HDRS := $(NTC_COMMON)/ntc_common.h $(NTC_COMMON)/ntc_decode.h
 
 VX_CFLAGS += -I$(VORTEX_HOME)/sw/common -I$(THIRD_PARTY_DIR) -I$(NTC_COMMON)
 

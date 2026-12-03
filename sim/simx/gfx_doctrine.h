@@ -66,6 +66,10 @@ inline Handoff classify(const OpType& op) {
     // vx_tex / vx_tex4: texel (and sync handle) writes back to rd.
     return Handoff::Scoreboarded;
   }
+  if (std::holds_alternative<NtxType>(op)) {
+    // vx_ntx_pop / get / done: the header (or retired-row count) writes back to rd.
+    return Handoff::Scoreboarded;
+  }
 #endif
 #ifdef VX_CFG_EXT_OM_ENABLE
   if (std::holds_alternative<OmType>(op)) {
